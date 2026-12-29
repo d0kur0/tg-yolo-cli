@@ -1,3 +1,9 @@
+## [1.2.0](https://github.com/d0kur0/tg-yolo-cli/compare/v1.1.1...v1.2.0) (2026-12-29)
+
+### Features
+
+* **auth:** support build-time app-owned API credentials and full portal error messages ([88c397e](https://github.com/d0kur0/tg-yolo-cli/commit/88c397eeb65797657fecad1b40324af339b8e466))
+
 ## [1.1.1](https://github.com/d0kur0/tg-yolo-cli/compare/v1.1.0...v1.1.1) (2026-12-29)
 
 ### Bug Fixes
