@@ -97,20 +97,60 @@ function retain(saved: Secrets, from: {apiId?:number;apiHash?:string}, creds: {a
 }
 type ApiCredentials = ReturnType<typeof credentials>;
 const portal = 'https://my.telegram.org';
+type PortalElement = NonNullable<ReturnType<typeof DomUtils.findOne>>;
+
+function inSummary(element: PortalElement) {
+  for (let node = element.parent; node; node=node.parent) {
+    if ('name' in node && node.name==='summary') return true;
+  }
+  return element.name==='summary';
+}
+
+function newAppPath(href: string | null | undefined) {
+  if (!href) return undefined;
+  try {
+    const url = new URL(href,portal);
+    if (url.origin===portal && url.pathname==='/apps/new') return url.pathname+url.search;
+  } catch { /* An invalid URL cannot be used for navigation. */ }
+  return undefined;
+}
 
 function readPortalApp(page: string) {
   const document = parseDocument(page);
   const byId = (id: string) => DomUtils.findOne(element=>element.attribs.id===id,document.children);
+  const fieldValues = (elements: PortalElement[], matches: RegExp) => {
+    const values = new Set(elements.filter(element=>!inSummary(element)).flatMap(element=>
+      [element.attribs['data-value'],element.attribs['data-copy']].filter(value=>value && matches.test(value))));
+    return values.size===1 ? [...values][0] : undefined;
+  };
+  const dataFields = (scope: PortalElement | typeof document) =>
+    DomUtils.findAll(element=>Boolean(element.attribs['data-value'] || element.attribs['data-copy']),scope);
   const field = (name: 'id' | 'hash') => {
-    const label = DomUtils.findOne(element=>element.name==='label'
-      && new RegExp('^App api_'+name+'\\s*:?$','i').test(DomUtils.textContent(element).trim()),document.children);
+    const attributePattern = name==='id' ? /^[1-9]\d{3,11}$/ : /^[a-f0-9]{32}$/i;
+    const legacyPattern = name==='id' ? /^\d+$/ : attributePattern;
+    const labelPattern = new RegExp('^(?:App\\s+)?api_'+name+'\\s*:?$','i');
+    const label = DomUtils.findOne(element=>!inSummary(element)
+      && labelPattern.test(DomUtils.textContent(element).trim()),document.children);
     const element = byId('app_'+name) ?? byId('api_'+name)
       ?? (label?.attribs.for ? byId(label.attribs.for) : undefined)
       ?? (label ? DomUtils.nextElementSibling(label) : undefined);
-    if (!element) return undefined;
-    const input = element.name==='input' ? element
-      : DomUtils.findOne(node=>node.name==='input',element.children);
-    return (input?.attribs.value ?? DomUtils.textContent(element)).trim();
+    if (element && !inSummary(element)) {
+      const value = fieldValues([element,...dataFields(element)],attributePattern);
+      if (value) return value;
+      const input = element.name==='input' ? element : DomUtils.findOne(node=>node.name==='input',element.children);
+      const visible = (input?.attribs.value ?? DomUtils.textContent(element)).trim();
+      if (legacyPattern.test(visible)) return visible;
+    }
+    for (let row=label?.parent; row && 'attribs' in row; row=row.parent) {
+      if (!/(?:^|\s)(?:field|cred)(?:\s|$)/.test(row.attribs.class ?? '')) continue;
+      const value = fieldValues([row,...dataFields(row)],attributePattern);
+      if (value) return value;
+      const valueNode = DomUtils.findOne(node=>!inSummary(node) && /(?:^|\s)vv(?:\s|$)/.test(node.attribs.class ?? ''),row);
+      const visible = valueNode && DomUtils.textContent(valueNode).trim();
+      if (visible && attributePattern.test(visible)) return visible;
+    }
+    const edit = byId('app_edit_form');
+    return edit ? fieldValues(dataFields(edit),attributePattern) ?? fieldValues(dataFields(document),attributePattern) : undefined;
   };
   const rawId = field('id');
   const apiHash = field('hash');
@@ -123,6 +163,9 @@ function readPortalApp(page: string) {
       && node.attribs.type==='hidden',form.children)?.attribs.value;
     if (hash) return {creationHash:hash};
   }
+  const newApp = DomUtils.findOne(element=>element.name==='a' && Boolean(newAppPath(element.attribs.href)),document.children);
+  const newPath = newAppPath(newApp?.attribs.href);
+  if (newPath) return {newPath};
   throw Error('Could not read the app credentials or creation form from my.telegram.org. Use tg auth setup with your API ID and hash.');
 }
 
@@ -161,13 +204,22 @@ export async function provisionApiCredentials(
   if (login.status>=400 || !cookie) throw Error('my.telegram.org did not create an authenticated session. Check the confirmation code and try again.');
   const getApp = async () => {
     const apps = await send('/apps',undefined,cookie);
-    if (!apps.ok) throw Error('Could not open my.telegram.org/apps (HTTP '+apps.status+')');
-    return readPortalApp(await apps.text());
+    const page = await apps.text();
+    const redirect = [301,302,303].includes(apps.status) ? newAppPath(apps.headers.get('location')) : undefined;
+    if (!apps.ok && !redirect) throw Error('Could not open my.telegram.org/apps (HTTP '+apps.status+')');
+    const app = redirect ? {newPath:redirect} : readPortalApp(page);
+    if (!app.newPath) return app;
+    const newApp = await send(app.newPath,undefined,cookie);
+    if (!newApp.ok) throw Error('Could not open my.telegram.org/apps/new (HTTP '+newApp.status+')');
+    const form = readPortalApp(await newApp.text());
+    if (!form.creationHash && !form.creds) throw Error('Could not read the app creation form on my.telegram.org/apps/new');
+    return form;
   };
   const existing = await getApp();
   if (existing.creds) return existing.creds;
+  if (!existing.creationHash) throw Error('Could not read the app creation form on my.telegram.org');
   const shortName = 'tgyolo'+randomInt(1000000).toString().padStart(6,'0');
-  const creation = await send('/apps/create',{hash:existing.creationHash,app_title:'tg-yolo-cli',app_shortname:shortName,
+  const creation = await send('/apps/create',{hash:existing.creationHash,app_title:'tgYoloCli',app_shortname:shortName,
     app_url:'',app_platform:'desktop',app_desc:''},cookie);
   await creation.text();
   if (creation.status>=400) throw Error('my.telegram.org could not create the app (HTTP '+creation.status+')');

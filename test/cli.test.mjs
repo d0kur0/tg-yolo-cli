@@ -369,8 +369,66 @@ for (const createApp of [false,true]) test('portal provisioning '+(createApp ? '
     const form=Object.fromEntries(calls[3].body);
     assert.match(form.app_shortname,/^tgyolo\d{6}$/);
     const {app_shortname,...fields}=form;
-    assert.deepEqual(fields,{hash:'csrf',app_title:'tg-yolo-cli',app_url:'',app_platform:'desktop',app_desc:''});
+    assert.deepEqual(fields,{hash:'csrf',app_title:'tgYoloCli',app_url:'',app_platform:'desktop',app_desc:''});
   }
+});
+
+const modernCredentials = {apiId:123456,apiHash:qrCredentials.apiHash};
+const modernAppPage = `
+  <form id="app_edit_form">
+    <details><summary>
+      <button data-copy="149.154.167.50:443">Copy server</button>
+      <button data-copy="654321">Copy DC metadata</button>
+    </summary></details>
+    <div class="field cred">
+      <div class="k">api_id</div>
+      <div class="values"><button data-copy="${modernCredentials.apiId}">Copy ID</button></div>
+    </div>
+    <div class="cred">
+      <div class="k">App api_hash</div>
+      <div class="values">
+        <div class="spoiler" data-value="${modernCredentials.apiHash}"><span class="vv">••••••••••••••••••••••••••••••••</span></div>
+        <button data-copy="${modernCredentials.apiHash}">Copy hash</button>
+      </div>
+    </div>
+  </form>`;
+
+const portalSession = ()=>[
+  Response.json({random_hash:'challenge'}),
+  new Response('true',{headers:{'Set-Cookie':'stel_token=session; HttpOnly'}}),
+];
+
+test('redesigned app page uses the spoiler attribute or copy button for a masked hash',async()=>{
+  const hash = modernCredentials.apiHash;
+  for (const page of [modernAppPage,modernAppPage.replace(`data-value="${hash}"`,''),modernAppPage.replace(`data-copy="${hash}"`,'')]) {
+    const {request,calls}=telegramPortal([...portalSession(),new Response(page)]);
+    assert.deepEqual(await provisionApiCredentials(setupPhone,async()=> 'confirmation',request),modernCredentials);
+    assert.deepEqual(calls.map(call=>call.path),['/auth/send_password','/auth/login','/apps']);
+  }
+});
+
+test('redesigned app page ignores unrelated copy data and everything in summary',async()=>{
+  const page=modernAppPage.replace('api_id</div>','Identifier</div>')
+    .replace('App api_hash</div>','Hash</div>');
+  const {request}=telegramPortal([...portalSession(),new Response(page)]);
+  assert.deepEqual(await provisionApiCredentials(setupPhone,async()=> 'confirmation',request),modernCredentials);
+});
+
+for (const [label,opening] of [
+  ...[301,302,303].map(status=>['HTTP '+status,new Response(null,{status,headers:{Location:'/apps/new'}})]),
+  ['a landing link',new Response('<a href="/apps/new">Create app</a>')],
+]) test('portal provisioning follows '+label+' to the new app form',async()=>{
+  const {request,calls}=telegramPortal([...portalSession(),opening,new Response(appForm),new Response(''),new Response(modernAppPage)]);
+  assert.deepEqual(await provisionApiCredentials(setupPhone,async()=> 'confirmation',request),modernCredentials);
+  assert.deepEqual(calls.map(call=>call.path),['/auth/send_password','/auth/login','/apps','/apps/new','/apps/create','/apps']);
+  assert.equal(calls[3].headers.Cookie,'stel_token=session');
+  assert.equal(calls[4].body.get('app_title'),'tgYoloCli');
+});
+
+test('portal provisioning does not send the session cookie to an external redirect',async()=>{
+  const {request,calls}=telegramPortal([...portalSession(),new Response(null,{status:302,headers:{Location:'https://example.com/apps/new'}})]);
+  await assert.rejects(provisionApiCredentials(setupPhone,async()=> 'confirmation',request),/Could not open my.telegram.org\/apps/);
+  assert.equal(calls.length,3);
 });
 
 test('portal provisioning surfaces rate limits and invalid codes',async()=>{
