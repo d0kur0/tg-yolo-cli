@@ -1,11 +1,14 @@
 # tg-yolo-cli
 
 [![CI](https://github.com/d0kur0/tg-yolo-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/d0kur0/tg-yolo-cli/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/d0kur0/tg-yolo-cli)](https://github.com/d0kur0/tg-yolo-cli/releases/latest)
 [![npm](https://img.shields.io/npm/v/tg-yolo-cli)](https://www.npmjs.com/package/tg-yolo-cli)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-green)](https://nodejs.org)
 
 A TypeScript CLI for personal Telegram accounts over MTProto. Browse chats, read threads, manage messages and media, and invoke raw Telegram methods with YOLO mode. The npm artifact bundles GramJS and its JavaScript runtime dependencies.
+
+[Changelog](CHANGELOG.md) · [Release process](docs/RELEASING.md)
 
 ## Install and sign in
 

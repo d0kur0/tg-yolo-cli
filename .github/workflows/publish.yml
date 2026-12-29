@@ -1,23 +1,45 @@
-name: Publish to npm
+name: Publish a GitHub Release to npm
 on:
-  release:
-    types: [published]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: GitHub Release tag. Leave empty to use the latest release.
+        required: false
+        type: string
 permissions:
   contents: read
+  id-token: write
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm publish --access public
+      - name: Download and verify the release tarball
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_REF"
+          if [[ -z "$tag" ]]; then
+            tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a stable GitHub Release tag such as v1.0.0" >&2
+            exit 1
+          fi
+          archive="tg-yolo-cli-${tag#v}.tgz"
+          mkdir release-dist
+          cd release-dist
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --pattern SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+          printf 'RELEASE_ARCHIVE=release-dist/%s\n' "$archive" >> "$GITHUB_ENV"
+      - name: Publish with npm provenance
+        run: npm publish "$RELEASE_ARCHIVE" --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"

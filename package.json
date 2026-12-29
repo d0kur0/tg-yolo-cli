@@ -6,16 +6,26 @@
     "test": "npm run build && node --test",
     "build": "tsc && node scripts/bundle.mjs",
     "typecheck": "tsc --noEmit",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "release": "semantic-release"
   },
   "license": "MIT",
   "type": "module",
   "devDependencies": {
+    "@semantic-release/changelog": "^7.0.0",
+    "@semantic-release/commit-analyzer": "^13.0.1",
+    "@semantic-release/exec": "^7.1.0",
+    "@semantic-release/git": "^11.0.1",
+    "@semantic-release/github": "^12.0.11",
+    "@semantic-release/npm": "^13.2.0",
+    "@semantic-release/release-notes-generator": "^14.1.1",
     "@types/node": "^20.19.43",
     "@types/qrcode-terminal": "^0.12.2",
     "big-integer": "^1.6.52",
+    "conventional-changelog-conventionalcommits": "^9.3.1",
     "esbuild": "^0.28.2",
     "qrcode-terminal": "^0.12.0",
+    "semantic-release": "^25.0.9",
     "telegram": "^2.26.22",
     "typescript": "^5.9.3",
     "ws": "^8.23.4"
@@ -37,6 +47,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "overrides": {
