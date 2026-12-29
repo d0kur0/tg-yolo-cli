@@ -1,0 +1,47 @@
+{
+  "name": "tg-yolo-cli",
+  "version": "0.1.0",
+  "description": "Telegram MTProto CLI with per-chat access policy",
+  "scripts": {
+    "test": "npm run build && node --test",
+    "build": "tsc && node scripts/bundle.mjs",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run build"
+  },
+  "license": "MIT",
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/qrcode-terminal": "^0.12.2",
+    "big-integer": "^1.6.52",
+    "esbuild": "^0.28.2",
+    "qrcode-terminal": "^0.12.0",
+    "telegram": "^2.26.22",
+    "typescript": "^5.9.3",
+    "ws": "^8.23.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "tg": "./dist/cli.js",
+    "tg-yolo": "./dist/cli.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "url": "git+https://github.com/d0kur0/tg-yolo-cli.git",
+    "type": "git"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "overrides": {
+    "telegram": {
+      "htmlparser2": "^12.0.0"
+    }
+  }
+}
