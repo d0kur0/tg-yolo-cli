@@ -11,14 +11,21 @@ After CI passes on Ubuntu with Node.js 24, semantic-release uses Conventional Co
 
 The first release is `v1.0.0`. The release job updates the package manifest and lockfile, generates [CHANGELOG.md](../CHANGELOG.md), commits the release with `[skip ci]`, and creates the tag and GitHub Release with generated notes. npm hosts the installable package.
 
-## npm publishing
+## Bootstrap npm and enable Trusted Publishing
 
-GitHub Releases are generated even without npm credentials. To enable npm publishing with provenance, configure a repository secret named `NPM_TOKEN` with permission to publish the package. Alternatively, configure an npm Trusted Publisher for `d0kur0/tg-yolo-cli`, workflow `ci.yml`, and set the repository variable `NPM_TRUSTED_PUBLISHER` to `true`. Trusted Publishing requires an existing package.
-
-To publish a version already on GitHub, dispatch the manual workflow after setting `NPM_TOKEN`. An omitted `ref` selects the latest GitHub Release. The workflow verifies, builds, and publishes from that tag.
+Publish the initial `1.0.0` package once from the verified checkout with Node.js 24. Complete npm's interactive authentication when prompted.
 
 ```sh
-gh workflow run publish.yml --repo d0kur0/tg-yolo-cli -f ref=v1.0.0
+npm ci
+npm login && npm publish --access public
 ```
 
-For OIDC on the manual workflow, configure npm to trust `publish.yml` for the package.
+In the [package access settings](https://www.npmjs.com/package/tg-yolo-cli/access), add a [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions. Use owner `d0kur0`, repository `tg-yolo-cli`, workflow `ci.yml`, and allow `npm publish`. Then set the GitHub repository variable `NPM_TRUSTED_PUBLISHER` to `true` to enable the release job. Later releases use OIDC and include provenance.
+
+## Publish an existing tag
+
+For manual publication of an unpublished version, also authorize `publish.yml` as a Trusted Publisher with permission to publish. The workflow verifies, builds, and publishes the selected GitHub Release tag. An omitted `ref` selects the latest release.
+
+```sh
+gh workflow run publish.yml --repo d0kur0/tg-yolo-cli -f ref=v1.2.3
+```
