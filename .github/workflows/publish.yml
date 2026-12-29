@@ -13,11 +13,8 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      - name: Download and verify the release tarball
+      - name: Resolve release tag
+        id: release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -32,14 +29,26 @@ jobs:
             echo "Expected a stable GitHub Release tag such as v1.0.0" >&2
             exit 1
           fi
-          archive="tg-yolo-cli-${tag#v}.tgz"
-          mkdir release-dist
-          cd release-dist
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --pattern SHA256SUMS
-          sha256sum --strict --check SHA256SUMS
-          printf 'RELEASE_ARCHIVE=release-dist/%s\n' "$archive" >> "$GITHUB_ENV"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -Fx false
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Verify the package version matches the tag
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: node -e "if ('v' + require('./package.json').version !== process.env.RELEASE_TAG) process.exit(1)"
       - name: Publish with npm provenance
-        run: npm publish "$RELEASE_ARCHIVE" --access public
+        run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
