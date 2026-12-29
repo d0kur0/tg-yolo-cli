@@ -332,7 +332,8 @@ function promptTerminal(t) {
   let rendered = '';
   stderr.on('data', chunk => {rendered += chunk.toString();});
   t.after(()=>{input.destroy(); stderr.destroy();});
-  return {input,stderr,rendered:()=>rendered};
+  // Cursor positioning varies with TERM. Keep erase sequences in the capture.
+  return {input,stderr,rendered:()=>rendered.replace(/\x1b\[\d+G/g,'')};
 }
 
 test('visible API ID prompt survives readline repaint and echoes input', {timeout:2000},async t=>{
