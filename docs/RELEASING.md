@@ -29,3 +29,7 @@ For manual publication of an unpublished version, also authorize `publish.yml` a
 ```sh
 gh workflow run publish.yml --repo d0kur0/tg-yolo-cli -f ref=v1.2.3
 ```
+
+## Optional app-owned Telegram credentials
+
+Set `TG_APP_API_ID` and `TG_APP_API_HASH` as a pair in the release build environment or GitHub Actions secrets. Use credentials that the app owner has authorized for distribution. A published bundle exposes these values to anyone who can download it. Omit both to use terminal provisioning on first login. User-provided credentials take precedence over the bundled pair.

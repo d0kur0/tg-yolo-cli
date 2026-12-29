@@ -11,7 +11,7 @@ import bigInt from 'big-integer';
 import {parse,format,json} from '../build/args.js';
 import {Guard,defaults} from '../build/policy.js';
 import {policyFor,secretStore} from '../build/storage.js';
-import {prompt,PromptCancelledError,provisionApiCredentials,runAuth,signInWithQr} from '../build/auth.js';
+import {effective,prompt,PromptCancelledError,provisionApiCredentials,runAuth,signInWithQr,useClient} from '../build/auth.js';
 import {execute,rawPlan} from '../build/telegram.js';
 import {main} from '../build/main.js';
 
@@ -438,33 +438,46 @@ test('portal provisioning surfaces rate limits and invalid codes',async()=>{
   await assert.rejects(provisionApiCredentials(setupPhone,async()=> 'wrong',badCode.request),/Invalid confirmation code from my.telegram.org/);
 });
 
-test('first phone login reuses the supplied phone and saves portal credentials before connecting',async t=>{
+test('portal exposes other plain JSON error messages and suppresses markup',async()=>{
+  const unexpected=telegramPortal([Response.json({text:'Please review your account settings, then retry.'})]);
+  await assert.rejects(provisionApiCredentials(setupPhone,async()=>assert.fail('Must not prompt after rejection'),unexpected.request),
+    /Please review your account settings, then retry\./);
+  const html=telegramPortal([Response.json({text:'<b>Unexpected</b>'})]);
+  await assert.rejects(provisionApiCredentials(setupPhone,async()=>assert.fail('Must not prompt after rejection'),html.request),
+    {message:'my.telegram.org could not send a confirmation code.'});
+});
+
+test('auth setup --auto shows the portal JSON cooldown without prompting for a code',async t=>{
   const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
-  const provision=async (number,askCode)=>{
-    assert.equal(number,setupPhone);
-    assert.equal(await askCode(),'confirmation');
-    return qrCredentials;
+  const {request,calls}=telegramPortal([Response.json({text:'Sorry, too many tries. Please try again later.'})]);
+  const provision=(phone,askCode)=>provisionApiCredentials(phone,askCode,request);
+  const ask=async label=>{
+    assert.equal(label,'Phone number for one-time API key setup (+...)');
+    return setupPhone;
   };
+  await assert.rejects(runAuth(parse(['auth','setup','--auto']),store,'test',{},
+    ()=>assert.fail('Must not connect'),provision,ask),/Sorry, too many tries\. Please try again later\./);
+  assert.equal(calls.length,1);
+  assert.deepEqual(store.read(),{});
+});
+
+test('manual auth setup prompts for API credentials and stores them locally',async t=>{
+  const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
+  const prompts=[];
   const ask=async (label,hidden)=>{
-    assert.equal(label,'Confirmation code from Telegram (my.telegram.org)');
-    assert.equal(hidden,false);
-    return 'confirmation';
+    prompts.push([label,hidden]);
+    return label==='API ID' ? String(qrCredentials.apiId) : qrCredentials.apiHash;
   };
-  const create=credentials=>{
-    assert.deepEqual(store.read(),qrCredentials);
-    assert.equal(credentials.apiHash,qrCredentials.apiHash);
-    return {client:{
-      async connect(){},
-      async disconnect(){},
-      async signInUser(_creds,{phoneNumber}) {
-        assert.equal(await phoneNumber(),setupPhone);
-        return user;
-      },
-    },session:{save:()=> 'authorized'}};
-  };
-  const result=await runAuth(parse(['login','--phone',setupPhone]),store,'test',{},create,provision,ask);
-  assert.equal(result.connected,true);
-  assert.deepEqual(store.read(),{...qrCredentials,session:'authorized'});
+  await runAuth(parse(['auth','setup']),store,'test',{},
+    ()=>assert.fail('Must not connect'),async()=>assert.fail('Must not open the portal'),ask);
+  assert.deepEqual(prompts,[['API ID',undefined],['API hash',true]]);
+  assert.deepEqual(store.read(),qrCredentials);
+});
+
+test('auth-code on a fresh profile without app credentials does not open the portal',async t=>{
+  const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
+  await assert.rejects(runAuth(parse(['auth-code',setupPhone]),store,'test',{},()=>assert.fail('Must not connect'),
+    async()=>assert.fail('Must not open the portal'),async()=>assert.fail('Must not prompt')),/Run tg auth setup --auto/);
 });
 
 const loginToken = token=>new Api.auth.LoginToken({expires:Math.floor(Date.now()/1000)+30,token:Buffer.from(token)});
@@ -498,6 +511,56 @@ function qrClient(responses,passwordFailures=0) {
   };
   return {client,calls,scan:()=>handler.callback(new Api.UpdateLoginToken()),hasHandler:()=>!!handler};
 }
+
+test('first login without app credentials provisions the user pair and continues to QR',async t=>{
+  const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
+  const {client,calls}=qrClient([new Api.auth.LoginTokenSuccess({authorization:new Api.auth.Authorization({user})})]);
+  client.connect=async()=>{};
+  client.disconnect=async()=>{};
+  const create=credentials=>{
+    assert.deepEqual(store.read(),qrCredentials);
+    assert.equal(credentials.apiHash,qrCredentials.apiHash);
+    return {client,session:{save:()=> 'authorized'}};
+  };
+  const provision=async (number,askCode)=>{
+    assert.equal(number,setupPhone);
+    assert.equal(await askCode(),'confirmation');
+    return qrCredentials;
+  };
+  const ask=async label=>label.startsWith('Phone number') ? setupPhone : 'confirmation';
+  const result=await runAuth(parse(['login']),store,'test',{},create,provision,ask);
+  assert.equal(result.connected,true);
+  assert.ok(calls[0] instanceof Api.auth.ExportLoginToken);
+  assert.deepEqual(store.read(),{...qrCredentials,session:'authorized'});
+});
+
+test('bundled app pair is a fallback and supports session-only login, status and client access',async t=>{
+  const appPair={apiId:54321,apiHash:'b'.repeat(32)};
+  globalThis.__TG_APP_API_ID__=appPair.apiId;
+  globalThis.__TG_APP_API_HASH__=appPair.apiHash;
+  t.after(()=>{delete globalThis.__TG_APP_API_ID__; delete globalThis.__TG_APP_API_HASH__;});
+  assert.equal(effective(qrCredentials).apiId,qrCredentials.apiId);
+  assert.equal(effective({},qrCredentials).apiHash,qrCredentials.apiHash);
+  assert.equal(effective({apiId:999}).apiHash,undefined);
+  const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
+  const {client,calls}=qrClient([new Api.auth.LoginTokenSuccess({authorization:new Api.auth.Authorization({user})})]);
+  client.connect=async()=>{};
+  client.disconnect=async()=>{};
+  client.checkAuthorization=async()=>true;
+  client.getMe=async()=>user;
+  const create=credentials=>{
+    assert.equal(credentials.apiId,appPair.apiId);
+    assert.equal(credentials.apiHash,appPair.apiHash);
+    return {client,session:{save:()=> 'authorized'}};
+  };
+  await runAuth(parse(['login']),store,'test',{},create,
+    async()=>assert.fail('Must not open the portal'),async()=>assert.fail('Must not prompt for app credentials'));
+  assert.ok(calls[0] instanceof Api.auth.ExportLoginToken);
+  assert.deepEqual(store.read(),{session:'authorized'});
+  const status=await runAuth(parse(['status']),store,'test',{},create);
+  assert.equal(status.connected,true);
+  assert.equal(await useClient(store.read(),false,async active=>active.getMe(),create),user);
+});
 
 test('default QR login uses stored credentials and persists the resulting session',async t=>{
   const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');

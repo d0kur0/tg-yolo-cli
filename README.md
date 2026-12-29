@@ -17,7 +17,7 @@ npm install -g tg-yolo-cli
 tg --help
 ```
 
-Both `tg` and `tg-yolo` open the same CLI. On first login, enter your international phone number and the one-time confirmation code sent by `my.telegram.org` in Telegram. The CLI retrieves your existing API credentials or creates an app in your account, saves the credentials to your OS credential store, and continues sign-in. Enter the code in the terminal running `tg`.
+Both `tg` and `tg-yolo` open the same CLI. A build with app-owned API credentials can sign in directly. If neither the build nor your profile has credentials, the first `tg login` prompts for one-time setup and then continues sign-in.
 
 ```sh
 tg login
@@ -28,7 +28,7 @@ tg status --json
 
 For phone login, run `tg login +79991234567`, `tg login --phone +79991234567`, or `tg login --use-phone` to enter the number interactively. The login code is visible while you type. Prompts and QR codes go to stderr.
 
-Run `tg auth setup --auto` to provision credentials without signing in to MTProto. If the [Telegram web form](https://my.telegram.org/apps) changes or declines automated setup, obtain your API ID and hash under **API development tools** and use `tg auth setup --api-id <id> --api-hash <hash>` or the `TG_API_ID` and `TG_API_HASH` environment variables.
+`tg auth setup --auto` prompts for your international phone number and the one-time code sent by `my.telegram.org`. It retrieves the API credentials or creates an app in your account and saves the credentials to your OS credential store. If the [Telegram web form](https://my.telegram.org/apps) declines automated setup, obtain your API ID and hash under **API development tools**. Enter them with `tg auth setup`, pass `--api-id <id> --api-hash <hash>`, or use the `TG_API_ID` and `TG_API_HASH` environment variables.
 
 To sign in from a script, call both commands under the same profile.
 

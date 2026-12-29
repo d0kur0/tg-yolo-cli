@@ -1,5 +1,12 @@
 import { build } from 'esbuild';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
+const appApiId = process.env.TG_APP_API_ID?.trim() || undefined;
+const appApiHash = process.env.TG_APP_API_HASH?.trim() || undefined;
+if (appApiId !== undefined || appApiHash !== undefined) {
+  if (!appApiId || !/^[1-9]\d*$/.test(appApiId) || Number(appApiId)>2147483647 || !/^[a-f0-9]{32}$/i.test(appApiHash ?? '')) {
+    throw new Error('Provide both a valid TG_APP_API_ID and TG_APP_API_HASH, or leave both unset');
+  }
+}
 await rm(new URL('../dist/',import.meta.url),{recursive:true,force:true});
 const bundle = await build({
   entryPoints:['src/cli.ts'], outfile:'dist/cli.js', bundle:true, platform:'node', format:'esm',
@@ -7,7 +14,12 @@ const bundle = await build({
   banner:{js:"import {createRequire as bundleRequire} from 'node:module'; const require = bundleRequire(import.meta.url); const tgLibraryLog = (...args) => { if (process.argv.includes('--verbose')) console.error(...args); };"},
   alias:{websocket:'./scripts/websocket.cjs'},
   external:['bufferutil','utf-8-validate'],
-  define:{'console.log':'tgLibraryLog','console.warn':'tgLibraryLog','console.error':'tgLibraryLog','process.env.WS_NO_BUFFER_UTIL':'"1"','process.env.WS_NO_UTF_8_VALIDATE':'"1"'},
+  define:{
+    'console.log':'tgLibraryLog','console.warn':'tgLibraryLog','console.error':'tgLibraryLog',
+    'process.env.WS_NO_BUFFER_UTIL':'"1"','process.env.WS_NO_UTF_8_VALIDATE':'"1"',
+    __TG_APP_API_ID__:appApiId ?? 'undefined',
+    __TG_APP_API_HASH__:appApiHash ? JSON.stringify(appApiHash) : 'undefined',
+  },
 });
 const packages = new Set(Object.keys(bundle.metafile.inputs).flatMap(path=>{
   const match=path.match(/^node_modules\/((?:@[^/]+\/)?[^/]+)/);

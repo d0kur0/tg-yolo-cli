@@ -50,3 +50,5 @@ jobs:
         run: npm publish --access public
         env:
           NPM_CONFIG_PROVENANCE: "true"
+          TG_APP_API_ID: ${{ secrets.TG_APP_API_ID }}
+          TG_APP_API_HASH: ${{ secrets.TG_APP_API_HASH }}

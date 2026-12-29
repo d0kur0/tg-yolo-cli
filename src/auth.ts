@@ -52,15 +52,26 @@ export async function stdin() {
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks).toString('utf8');
 }
-export function effective(saved: Secrets): Secrets {
-  return {...saved,apiId:process.env.TG_API_ID === undefined ? saved.apiId : integer(process.env.TG_API_ID,'TG_API_ID'),
-    apiHash:process.env.TG_API_HASH ?? saved.apiHash,session:process.env.TG_SESSION ?? saved.session};
+declare const __TG_APP_API_ID__: number | undefined;
+declare const __TG_APP_API_HASH__: string | undefined;
+type CredentialOverrides = Pick<Secrets,'apiId'|'apiHash'>;
+
+export function effective(saved: Secrets, options: CredentialOverrides = {}): Secrets {
+  const apiId = options.apiId ?? (process.env.TG_API_ID === undefined ? saved.apiId : integer(process.env.TG_API_ID,'TG_API_ID'));
+  const apiHash = options.apiHash ?? process.env.TG_API_HASH ?? saved.apiHash;
+  const session = process.env.TG_SESSION ?? saved.session;
+  if (apiId===undefined && apiHash===undefined &&
+      typeof __TG_APP_API_ID__==='number' && typeof __TG_APP_API_HASH__==='string') {
+    return {...saved,apiId:__TG_APP_API_ID__,apiHash:__TG_APP_API_HASH__,session};
+  }
+  return {...saved,apiId,apiHash,session};
 }
 function credentials(options: Secrets) {
   const apiId = options.apiId;
   const apiHash = options.apiHash;
+  if (apiId===undefined || apiHash===undefined) throw Error('Telegram API credentials are required. Run tg auth setup --auto or supply your API ID and hash.');
   if (!apiId || !/^[\da-f]{32}$/i.test(apiHash ?? '')) throw Error('A valid api_id and api_hash are required');
-  return {apiId, apiHash:apiHash!};
+  return {apiId, apiHash};
 }
 export function connect(options: Secrets,verbose: boolean) {
   const {apiId,apiHash} = credentials(options);
@@ -77,10 +88,10 @@ export function identity(user: Api.TypeUser) {
   return {account_id:user.id.toString(),username:user.username,name:[user.firstName,user.lastName].filter(Boolean).join(' '),
     phone:user.phone ? '***'+user.phone.slice(-2) : undefined};
 }
-export async function useClient<T>(saved: Secrets,verbose: boolean,fn: (client: TelegramClient)=>Promise<T>) {
+export async function useClient<T>(saved: Secrets,verbose: boolean,fn: (client: TelegramClient)=>Promise<T>,create = connect) {
   const options = effective(saved);
   if (!options.session) throw Error('Login required. Run tg login or supply TG_SESSION.');
-  const {client} = connect(options,verbose);
+  const {client} = create(options,verbose);
   try {
     await client.connect();
     if (!(await client.checkAuthorization())) throw Error('Telegram session is unauthorized');
@@ -89,11 +100,6 @@ export async function useClient<T>(saved: Secrets,verbose: boolean,fn: (client: 
 }
 function explicit(input: Invocation) {
   return {apiId:integer(input.str('api-id'),'api-id'),apiHash:input.str('api-hash')};
-}
-function retain(saved: Secrets, from: {apiId?:number;apiHash?:string}, creds: {apiId:number;apiHash:string}): Secrets {
-  // Environment overrides are ephemeral. Explicit arguments take precedence.
-  return {...saved,apiId:from.apiId ?? (process.env.TG_API_ID === undefined ? creds.apiId : saved.apiId),
-    apiHash:from.apiHash ?? (process.env.TG_API_HASH === undefined ? creds.apiHash : saved.apiHash)};
 }
 type ApiCredentials = ReturnType<typeof credentials>;
 const portal = 'https://my.telegram.org';
@@ -188,10 +194,11 @@ export async function provisionApiCredentials(
   };
   const response = await send('/auth/send_password',{phone});
   const body = await response.text();
-  let challenge: {random_hash?: unknown} | undefined;
+  let challenge: {random_hash?: unknown; text?: unknown} | undefined;
   try {challenge=JSON.parse(body) as typeof challenge;} catch { /* Telegram can respond with a plain-text error. */ }
   if (!response.ok || typeof challenge?.random_hash!=='string' || !challenge.random_hash) {
-    const detail = /^(Sorry\b|Too many\b|Invalid phone\b|FLOOD_WAIT\b)[^<>\x00-\x1f]{0,200}$/i.test(body.trim()) ? ' '+body.trim() : '';
+    const message = (typeof challenge?.text==='string' ? challenge.text : challenge===undefined ? body : '').trim();
+    const detail = /^[^<>\x00-\x1f\x7f-\x9f]{1,200}$/.test(message) ? ' '+message : '';
     throw Error('my.telegram.org could not send a confirmation code.'+detail);
   }
   const password = (await askCode()).trim();
@@ -315,9 +322,9 @@ export async function runAuth(input: Invocation,store: Store,profile: string,sum
   provision = provisionApiCredentials,ask = prompt) {
   const {command,args,str,flag} = input;
   const saved = store.read();
-  const active = effective(saved);
   const verbose = flag('verbose');
   if (command === 'status') {
+    const active = effective(saved);
     const status = {profile,storage_backend:process.env.TG_SESSION ? 'env' : store.backend,session_present:!!active.session,...summary};
     if (flag('offline') || !active.session) return {...status,connected:flag('offline') ? null : false};
     const {client} = create(active,verbose);
@@ -328,6 +335,7 @@ export async function runAuth(input: Invocation,store: Store,profile: string,sum
     } finally {await client.disconnect();}
   }
   if (command === 'logout') {
+    const active = effective(saved);
     if (flag('dry-run')) return {dry_run:true,action:command,profile,revoke:flag('revoke')};
     if (flag('revoke') && active.session) {
       if (process.env.TG_SESSION) throw Error('Remove the TG_SESSION override before revoking a stored session');
@@ -347,32 +355,40 @@ export async function runAuth(input: Invocation,store: Store,profile: string,sum
   if (confirm && (!pending || pending.phone !== phone || pending.expiresAt <= Date.now())) throw Error('No matching unexpired login. Run tg auth-code again.');
   if (str('password') !== undefined && flag('password-stdin')) throw Error('Choose a single password source');
   if (flag('qr') && phoneLogin) throw Error('Choose QR or phone login');
-  const interactive = ['login','auth setup'].includes(command);
-  const apiId = from.apiId ?? active.apiId ?? (confirm ? pending?.apiId : undefined);
-  const apiHash = from.apiHash ?? active.apiHash ?? (confirm ? pending?.apiHash : undefined);
-  if (flag('auto') && (from.apiId!==undefined || from.apiHash!==undefined)) throw Error('Choose --auto or manual API credentials');
-  const provisionHere = flag('auto') || (interactive && apiId===undefined && apiHash===undefined);
-  let creds: ApiCredentials;
-  let target: Secrets;
-  if (provisionHere) {
-    if (ask===prompt && !process.stdin.isTTY) throw Error('API key setup requires an interactive terminal. Supply --api-id and --api-hash or set TG_API_ID and TG_API_HASH.');
-    const setupPhone = (phone ?? await ask('Phone number for one-time API key setup (+...)')).trim();
+  const setupViaPortal = async (suppliedPhone?: string) => {
+    if (ask===prompt && !process.stdin.isTTY) throw Error('API key setup requires an interactive terminal. Supply --api-id and --api-hash instead.');
+    const setupPhone = (suppliedPhone ?? await ask('Phone number for one-time API key setup (+...)')).trim();
     if (!/^\+[1-9]\d{3,14}$/.test(setupPhone)) throw Error('Enter the phone number in international format, starting with +');
-    if (phoneLogin) phone=setupPhone;
-    creds=await provision(setupPhone,()=>ask('Confirmation code from Telegram (my.telegram.org)',false));
-    target={...saved,...creds};
-    store.write(target);
+    const creds = await provision(setupPhone,()=>ask('Confirmation code from Telegram (my.telegram.org)',false));
+    const stored = {...saved,...creds};
+    store.write(stored);
     notice('Saved personal Telegram API credentials to '+store.backend+'.');
-  } else {
-    creds=credentials({
-      apiId:apiId ?? (interactive ? integer(await ask('API ID'),'api id') : undefined),
-      apiHash:apiHash ?? (interactive ? await ask('API hash',true) : undefined),
-    });
-    target=retain(saved,from,creds);
-  }
+    return {creds,stored,phone:setupPhone};
+  };
   if (command === 'auth setup') {
-    if (!provisionHere) store.write(target);
+    if (flag('auto')) {
+      if (from.apiId!==undefined || from.apiHash!==undefined) throw Error('Choose --auto or manual API credentials');
+      await setupViaPortal();
+    } else {
+      const creds=credentials({
+        apiId:from.apiId ?? integer(await ask('API ID'),'api id'),
+        apiHash:from.apiHash ?? await ask('API hash',true),
+      });
+      store.write({...saved,...creds});
+    }
     return {configured:true,profile,storage_backend:store.backend};
+  }
+  const options = effective(confirm ? {...saved,apiId:saved.apiId ?? pending?.apiId,apiHash:saved.apiHash ?? pending?.apiHash} : saved,from);
+  let creds: ApiCredentials;
+  // Retain explicit user credentials. Build-time and environment defaults stay ephemeral.
+  let target = {...saved,apiId:from.apiId ?? saved.apiId,apiHash:from.apiHash ?? saved.apiHash};
+  if (command==='login' && options.apiId===undefined && options.apiHash===undefined) {
+    const setup=await setupViaPortal(phone);
+    if (phoneLogin) phone=setup.phone;
+    creds=setup.creds;
+    target={...target,...setup.stored};
+  } else {
+    creds=credentials(options);
   }
   const {client,session} = create({...creds,session:confirm ? pending?.session : undefined},verbose);
   try {
