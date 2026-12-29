@@ -5,12 +5,13 @@ import {mkdtempSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
+import {PassThrough} from 'node:stream';
 import {Api} from 'telegram';
 import bigInt from 'big-integer';
 import {parse,format,json} from '../build/args.js';
 import {Guard,defaults} from '../build/policy.js';
 import {policyFor,secretStore} from '../build/storage.js';
-import {runAuth} from '../build/auth.js';
+import {prompt,PromptCancelledError,runAuth} from '../build/auth.js';
 import {execute,rawPlan} from '../build/telegram.js';
 import {main} from '../build/main.js';
 
@@ -322,6 +323,47 @@ test('access deny --resolve persists a canonical peer ID that survives a rename'
   assert.equal(policy.allowed_chats['1'],undefined);
   assert.equal(new Guard(policy,false,'').level(['1','@renamed']),'none');
 });
+function promptTerminal(t) {
+  const input = new PassThrough();
+  input.isTTY = true;
+  input.setRawMode = enabled => {input.isRaw = enabled; return input;};
+  const stderr = new PassThrough();
+  stderr.columns = 80;
+  let rendered = '';
+  stderr.on('data', chunk => {rendered += chunk.toString();});
+  t.after(()=>{input.destroy(); stderr.destroy();});
+  return {input,stderr,rendered:()=>rendered};
+}
+
+test('visible API ID prompt survives readline repaint and echoes input', {timeout:2000},async t=>{
+  const terminal = promptTerminal(t);
+  const answer = prompt('API ID',false,terminal.input,terminal.stderr);
+  assert.ok(terminal.rendered().endsWith('API ID: '));
+  terminal.input.write('12345\r');
+  assert.equal(await answer,'12345');
+  assert.match(terminal.rendered(),/API ID: 12345/);
+  assert.equal(terminal.input.isRaw,false);
+});
+
+test('hidden API hash prompt keeps its label and suppresses input and cursor clears', {timeout:2000},async t=>{
+  const terminal = promptTerminal(t);
+  const answer = prompt('API hash',true,terminal.input,terminal.stderr);
+  assert.equal(terminal.rendered(),'API hash: ');
+  terminal.input.write('example-secret\r');
+  assert.equal(await answer,'example-secret');
+  assert.equal(terminal.rendered(),'API hash: \n');
+  assert.equal(terminal.input.isRaw,false);
+});
+
+for (const hidden of [false,true]) test('Ctrl+C cancels '+(hidden ? 'hidden' : 'visible')+' input and restores terminal mode',{timeout:2000},async t=>{
+  const terminal = promptTerminal(t);
+  const answer = prompt('API ID',hidden,terminal.input,terminal.stderr);
+  terminal.input.write('\x03');
+  await assert.rejects(answer,PromptCancelledError);
+  assert.equal(terminal.input.isRaw,false);
+  assert.match(terminal.rendered(),/API ID: \r?\n$/);
+});
+
 test('compiled CLI emits one JSON value for access and raw dry run',t=>{
   const config=join(temp(t),'config.json');
   const cli=(...args)=>JSON.parse(execFileSync(process.execPath,['dist/cli.js',...args,'--config',config,'--json'],{encoding:'utf8'}));

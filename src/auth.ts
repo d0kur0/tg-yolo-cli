@@ -14,19 +14,34 @@ class TelegramLogger extends Logger {
     if (this.canSend(level)) process.stderr.write('[Telegram] '+message+'\n');
   }
 }
-export async function prompt(label: string, hidden = false) {
-  if (!process.stdin.isTTY) throw Error(label+' requires an interactive terminal or explicit input');
-  let muted = false;
-  const output = new Writable({write(chunk,_encoding,callback) {
-    if (!muted) process.stderr.write(chunk);
-    callback();
-  }});
-  const reader = createInterface({input:process.stdin,output,terminal:true});
+export class PromptCancelledError extends Error {
+  constructor() {
+    super('Input cancelled');
+  }
+}
+
+export async function prompt(
+  label: string,
+  hidden = false,
+  input: NodeJS.ReadableStream & {isTTY?: boolean} = process.stdin,
+  stderr: NodeJS.WritableStream = process.stderr,
+) {
+  if (!input.isTTY) throw Error(label+' requires an interactive terminal or explicit input');
+  const output = hidden ? new Writable({write(_chunk,_encoding,callback) {callback();}}) : stderr;
+  const reader = createInterface({input,output,terminal:true});
+  const cancellation = new AbortController();
+  reader.once('SIGINT',()=>cancellation.abort());
+  const question = label+': ';
   try {
-    process.stderr.write(label+': ');
-    muted = hidden;
-    return await reader.question('');
-  } finally {reader.close(); if (hidden) process.stderr.write('\n');}
+    if (hidden) stderr.write(question);
+    return await reader.question(hidden ? '' : question,{signal:cancellation.signal});
+  } catch (error) {
+    if (cancellation.signal.aborted) throw new PromptCancelledError();
+    throw error;
+  } finally {
+    reader.close();
+    if (hidden) stderr.write('\n');
+  }
 }
 export async function stdin() {
   const chunks: Buffer[] = [];

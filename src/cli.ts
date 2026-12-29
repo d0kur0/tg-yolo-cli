@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {parse,format} from './args.js';
+import {PromptCancelledError} from './auth.js';
 import {main} from './main.js';
 
 const argv = process.argv.slice(2);
@@ -9,5 +10,5 @@ try {
 } catch (error) {
   const message = error instanceof Error ? error.message : 'Unexpected CLI error';
   process.stderr.write('tg: '+message+'\n');
-  process.exitCode = 1;
+  process.exitCode = error instanceof PromptCancelledError ? 130 : 1;
 }
