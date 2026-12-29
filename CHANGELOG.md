@@ -1,3 +1,10 @@
+## [1.1.0](https://github.com/d0kur0/tg-yolo-cli/compare/v1.0.1...v1.1.0) (2026-12-29)
+
+### Features
+
+* **auth:** default to QR login and retry two-factor passwords ([cc940fc](https://github.com/d0kur0/tg-yolo-cli/commit/cc940fc53d8fd2625c56cc67575c09ff0a7d1dd6))
+* **auth:** provision personal Telegram API credentials in the terminal ([aad20e9](https://github.com/d0kur0/tg-yolo-cli/commit/aad20e93e94bcf8e009c17274ea985feea2f2b14))
+
 ## [1.0.1](https://github.com/d0kur0/tg-yolo-cli/compare/v1.0.0...v1.0.1) (2026-12-29)
 
 ### Bug Fixes
