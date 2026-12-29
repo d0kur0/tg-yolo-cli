@@ -11,7 +11,7 @@ function summary(guard: Guard) {
   return {yolo:guard.yolo,yolo_source:guard.source,default_chat_policy:policy.default_chat_policy,
     allowed_chats_count:Object.keys(policy.allowed_chats).length,denied_chats_count:Object.keys(policy.denied_chats).length};
 }
-export async function main(input: Invocation) {
+export async function main(input: Invocation,withClient = useClient) {
   const {command,args,str,flag} = input;
   if (input.help) return usage(command);
   const profile = profileName(str('profile'));
@@ -39,7 +39,7 @@ export async function main(input: Invocation) {
         if (!supplied || ['__proto__','constructor','prototype'].includes(supplied)) throw Error('Invalid chat identifier');
         const key=/^[a-z][a-z0-9_]*$/.test(supplied) && supplied!=='me' ? '@'+supplied : supplied;
         if (key==='me' && !flag('resolve')) throw Error('Use --resolve for the me alias or provide its peer ID');
-        const resolved=flag('resolve') ? await useClient(store.read(),verbose,client=>resolveChat(client,arg)) : undefined;
+        const resolved=flag('resolve') ? await withClient(store.read(),verbose,client=>resolveChat(client,arg)) : undefined;
         const canonical=resolved?.keys[0];
         const from = <V extends {peer_id?:string;aliases?:string[]}>(map:Record<string,V>) => {
           for (const [stored,entry] of Object.entries(map)) {
@@ -55,7 +55,7 @@ export async function main(input: Invocation) {
         } else {
           from(policy.allowed_chats);
           from(policy.denied_chats);
-          if (command==='access deny') policy.denied_chats[key]={label:str('label')};
+          if (command==='access deny') policy.denied_chats[key]={label:str('label'),peer_id:canonical};
         }
         break;
       }
@@ -95,5 +95,5 @@ export async function main(input: Invocation) {
     }
   }
   guard.action(command);
-  return useClient(store.read(),verbose,client=>execute(input,guard,client));
+  return withClient(store.read(),verbose,client=>execute(input,guard,client));
 }

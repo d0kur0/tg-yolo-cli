@@ -84,7 +84,7 @@ Every command supports `--help`. Global options are `--json`, `--verbose`, `--pr
 | `access yolo <on\|off\|status>` | Manage persistent YOLO |
 | `access default <none\|read>` | Set the baseline |
 | `access allow <chat>` | `--level`, `--label`, `--resolve` |
-| `access deny <chat>` | `--label` |
+| `access deny <chat>` | `--label`, `--resolve` |
 | `access revoke <chat>` | Remove a grant or deny |
 | `access action <enable\|disable> <action>` | Toggle an action |
 | `access limits` | `--max-download-mb`, `--max-upload-mb` |

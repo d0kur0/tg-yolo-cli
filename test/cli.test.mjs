@@ -9,9 +9,10 @@ import {Api} from 'telegram';
 import bigInt from 'big-integer';
 import {parse,format,json} from '../build/args.js';
 import {Guard,defaults} from '../build/policy.js';
-import {secretStore} from '../build/storage.js';
+import {policyFor,secretStore} from '../build/storage.js';
 import {runAuth} from '../build/auth.js';
 import {execute,rawPlan} from '../build/telegram.js';
+import {main} from '../build/main.js';
 
 const temp = t=>{
   const dir=mkdtempSync(join(tmpdir(),'tg-yolo-test-'));
@@ -256,6 +257,70 @@ test('auth-code and auth-confirm persist and clear pending session',async t=>{
   assert.equal(requests[1].phoneCodeHash,'fake-hash');
   assert.equal(store.read().session,'authorized');
   assert.equal(store.read().pending,undefined);
+});
+test('message output distinguishes DMs with omitted sender IDs',async()=>{
+  const {client}=clientMock();
+  const incoming=new Api.Message({id:12,peerId:message.peerId,date:125,message:'received'});
+  const explicit=new Api.Message({id:13,peerId:message.peerId,fromId:new Api.PeerUser({userId:other.id}),date:126,message:'explicit'});
+  client.getMessages=async()=>[message,incoming,explicit];
+  const result=JSON.parse(json(await execute(parse(['history','@alice']),new Guard(defaults(),true,''),client)));
+  assert.equal(result[0].outgoing,true);
+  assert.equal(result[0].sender_id,undefined);
+  assert.equal(result[1].outgoing,false);
+  assert.equal(result[1].sender_id,'1');
+  assert.equal(result[2].sender_id,'2');
+  for (const field of ['file','reactions','topic_id','edited','pinned','views']) assert.equal(Object.hasOwn(result[1],field),false);
+});
+test('message output includes sender, forum, edit, reaction and file metadata',async()=>{
+  const {client}=clientMock();
+  const document=new Api.Document({id:bigInt(10),accessHash:bigInt(0),fileReference:Buffer.alloc(0),date:100,
+    mimeType:'application/pdf',size:bigInt('9007199254740993'),dcId:1,attributes:[new Api.DocumentAttributeFilename({fileName:'notes.pdf'})]});
+  const rich=new Api.Message({id:20,peerId:new Api.PeerChannel({channelId:forum.id}),fromId:new Api.PeerUser({userId:user.id}),
+    date:150,editDate:151,pinned:true,views:0,message:'notes',media:new Api.MessageMediaDocument({document}),
+    replyTo:new Api.MessageReplyHeader({forumTopic:true,replyToMsgId:12,replyToTopId:7}),
+    reactions:new Api.MessageReactions({results:[
+      new Api.ReactionCount({reaction:new Api.ReactionEmoji({emoticon:'👍'}),count:2,chosenOrder:0}),
+      new Api.ReactionCount({reaction:new Api.ReactionCustomEmoji({documentId:bigInt('9007199254740999')}),count:1}),
+    ]})});
+  const rootReply=new Api.Message({id:21,peerId:rich.peerId,date:152,message:'root',
+    replyTo:new Api.MessageReplyHeader({forumTopic:true,replyToMsgId:7})});
+  Object.defineProperty(rich,'sender',{value:new Api.User({id:user.id,firstName:'Alice',lastName:'Example'})});
+  Object.defineProperty(rootReply,'sender',{value:forum});
+  client.getMessages=async()=>[rich,rootReply];
+  const [result,root]=JSON.parse(json(await execute(parse(['thread','@forum','7']),new Guard(defaults(),true,''),client)));
+  assert.equal(result.sender_name,'Alice Example');
+  assert.equal(result.topic_id,7);
+  assert.equal(result.reply_to,12);
+  assert.equal(result.edited,151);
+  assert.equal(result.pinned,true);
+  assert.equal(result.views,0);
+  assert.deepEqual(result.reactions,[{reaction:'👍',count:2,chosen:true},{reaction:'9007199254740999',count:1}]);
+  assert.deepEqual(result.file,{name:'notes.pdf',mime_type:'application/pdf',size:'9007199254740993'});
+  assert.equal(root.sender_name,'Forum');
+  assert.equal(root.topic_id,7);
+});
+test('topics return compact objects for active and deleted topics',async()=>{
+  const {client}=clientMock();
+  const topic=new Api.ForumTopic({id:7,title:'Release',iconEmojiId:bigInt('9007199254740999'),topMessage:20,
+    unreadCount:2,pinned:true,date:130});
+  client.invoke=async()=>({topics:[topic,new Api.ForumTopicDeleted({id:8})],count:2});
+  const results=await execute(parse(['topics','@forum']),new Guard(defaults(),true,''),client);
+  assert.deepEqual(results,[{topic_id:7,title:'Release',icon_emoji_id:'9007199254740999',
+    top_message:20,unread_count:2,closed:false,pinned:true,date:130},{topic_id:8,deleted:true}]);
+});
+test('access deny --resolve persists a canonical peer ID that survives a rename',async t=>{
+  const {client}=clientMock();
+  const config=join(temp(t),'config.json');
+  const profile='test-'+randomUUID();
+  const withClient=async (_saved,_verbose,executeWithClient)=>executeWithClient(client);
+  const run=(...args)=>main(parse([...args,'--config',config,'--profile',profile]),withClient);
+  await run('access','default','read');
+  await run('access','allow','1','--level','write');
+  await run('access','deny','@alice','--resolve','--label','Private');
+  const {policy}=policyFor(config,profile);
+  assert.deepEqual(policy.denied_chats['@alice'],{peer_id:'1',label:'Private'});
+  assert.equal(policy.allowed_chats['1'],undefined);
+  assert.equal(new Guard(policy,false,'').level(['1','@renamed']),'none');
 });
 test('compiled CLI emits one JSON value for access and raw dry run',t=>{
   const config=join(temp(t),'config.json');

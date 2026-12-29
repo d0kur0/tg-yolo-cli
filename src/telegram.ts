@@ -51,9 +51,39 @@ export async function resolveChat(client: TelegramClient,identifier: string) {
   return {entity,keys:keys(entity)};
 }
 function messageView(message: Api.Message) {
-  return {id:message.id,chat_id:message.peerId ? utils.getPeerId(message.peerId) : undefined,
-    sender_id:message.fromId ? utils.getPeerId(message.fromId) : undefined,date:message.date,
-    text:message.message,media:message.media?.className,reply_to:message.replyTo instanceof Api.MessageReplyHeader ? message.replyTo.replyToMsgId : undefined};
+  const outgoing = Boolean(message.out);
+  const senderPeer = message.fromId ?? (!outgoing && message.peerId instanceof Api.PeerUser ? message.peerId : undefined);
+  const sender = message.sender;
+  const senderName = sender instanceof Api.User ? [sender.firstName,sender.lastName].filter(Boolean).join(' ')
+    : sender instanceof Api.Chat || sender instanceof Api.Channel ? sender.title : undefined;
+  const reply = message.replyTo instanceof Api.MessageReplyHeader ? message.replyTo : undefined;
+  const reactions = message.reactions?.results?.flatMap(({reaction,count,chosenOrder})=>{
+    const label = reaction instanceof Api.ReactionEmoji ? reaction.emoticon
+      : reaction instanceof Api.ReactionCustomEmoji ? reaction.documentId.toString()
+      : reaction instanceof Api.ReactionPaid ? 'paid' : undefined;
+    return label === undefined ? [] : [{reaction:label,count,chosen:chosenOrder != null ? true : undefined}];
+  });
+  // GramJS derives File from the underlying photo or document attributes.
+  const mediaFile = message.file;
+  const name = mediaFile?.name || undefined;
+  const mimeType = mediaFile?.mimeType || undefined;
+  const size = mediaFile?.size?.toString();
+  return {
+    id:message.id,chat_id:message.peerId ? utils.getPeerId(message.peerId) : undefined,
+    outgoing,sender_id:senderPeer ? utils.getPeerId(senderPeer) : undefined,sender_name:senderName || undefined,
+    date:message.date,text:message.message,media:message.media?.className,reply_to:reply?.replyToMsgId,
+    topic_id:reply?.replyToTopId ?? (reply?.forumTopic ? reply.replyToMsgId : undefined),
+    edited:message.editDate ?? undefined,pinned:message.pinned ? true : undefined,views:message.views ?? undefined,
+    reactions:reactions?.length ? reactions : undefined,
+    file:name || mimeType || size !== undefined ? {name,mime_type:mimeType,size} : undefined,
+  };
+}
+
+function topicView(topic: Api.TypeForumTopic) {
+  if (topic instanceof Api.ForumTopicDeleted) return {topic_id:topic.id,deleted:true};
+  return {topic_id:topic.id,title:topic.title,icon_emoji_id:topic.iconEmojiId?.toString(),
+    top_message:topic.topMessage,unread_count:topic.unreadCount,closed:Boolean(topic.closed),
+    pinned:Boolean(topic.pinned),date:topic.date};
 }
 const randomId = () => bigInt(randomBytes(8).readBigInt64LE().toString());
 function date(value: string|undefined) {
@@ -197,7 +227,7 @@ export async function execute(input: Invocation,guard: Guard,client: TelegramCli
         const top = page.messages.find(message=>message.id===last.topMessage);
         offsetDate=top && 'date' in top ? top.date : last.date;
       }
-      return results.slice(0,limit);
+      return results.slice(0,limit).map(topicView);
     }
     case 'history': case 'thread': case 'pinned': case 'search':
       return (await client.getMessages(entity,{limit,offsetId:number('from'),minId:number('min-id'),

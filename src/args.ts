@@ -11,7 +11,7 @@ export const commands: Record<string,string> = {
   'access yolo':'<on|off|status>',
   'access default':'<none|read>',
   'access allow':'<chat> [--level <read|write|admin>] [--label <name>] [--resolve]',
-  'access deny':'<chat> [--label <name>]',
+  'access deny':'<chat> [--label <name>] [--resolve]',
   'access revoke':'<chat>',
   'access action':'<enable|disable> <action>',
   'access limits':'[--max-download-mb <n>] [--max-upload-mb <n>]',
