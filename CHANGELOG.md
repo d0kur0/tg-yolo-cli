@@ -1,3 +1,9 @@
+## [1.1.1](https://github.com/d0kur0/tg-yolo-cli/compare/v1.1.0...v1.1.1) (2026-12-29)
+
+### Bug Fixes
+
+* **auth:** support 2026 my.telegram.org spoiler and data-copy app page ([bd0c2f5](https://github.com/d0kur0/tg-yolo-cli/commit/bd0c2f575e5b1ec964e9ab3fbbb5df2b0a2498a7))
+
 ## [1.1.0](https://github.com/d0kur0/tg-yolo-cli/compare/v1.0.1...v1.1.0) (2026-12-29)
 
 ### Features
