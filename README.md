@@ -25,7 +25,11 @@ tg login
 tg status --json
 ```
 
-Use `tg login --qr` to scan from **Settings → Devices → Link Desktop Device** in Telegram. QR codes refresh while login is in progress. Prompts and QR codes go to stderr, and 2FA input is hidden. To sign in from a script, call both commands under the same profile.
+`tg login` opens QR login by default. Scan from **Settings → Devices → Link Desktop Device** in Telegram. The CLI refreshes the QR as needed and prompts for your cloud password if 2FA is enabled. Password input is hidden, the hint is shown when Telegram supplies one, and you have up to three attempts.
+
+For phone login, run `tg login +79991234567`, `tg login --phone +79991234567`, or `tg login --use-phone` to enter the number interactively. The login code is visible while you type. Prompts and QR codes go to stderr. [Telegram requires an app-owned API ID](https://core.telegram.org/api/terms). Supply your own credentials once with `tg auth setup`, provide them via `TG_API_ID` and `TG_API_HASH`, or pass both flags to `tg login`.
+
+To sign in from a script, call both commands under the same profile.
 
 ```sh
 tg auth-code +15550100123 --json
@@ -78,7 +82,7 @@ Every command supports `--help`. Global options are `--json`, `--verbose`, `--pr
 | Command | Options and arguments |
 | --- | --- |
 | `auth setup` | `--api-id`, `--api-hash` |
-| `login` | `--qr` or `--phone`, `--api-id`, `--api-hash` |
+| `login [phone]` | `--qr` (default), `--phone <phone>`, `--use-phone`, `--api-id`, `--api-hash` |
 | `auth-code <phone>` | `--api-id`, `--api-hash` |
 | `auth-confirm <phone> <code>` | `--password-stdin` or `--password` |
 | `logout` | `--revoke`, `--dry-run` |

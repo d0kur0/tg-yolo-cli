@@ -1,7 +1,9 @@
 import {Api, TelegramClient} from 'telegram';
 import {StringSession} from 'telegram/sessions/index.js';
 import {Logger, LogLevel} from 'telegram/extensions/Logger.js';
+import {Raw} from 'telegram/events/Raw.js';
 import {readFile} from 'node:fs/promises';
+import {release,type} from 'node:os';
 import {createInterface} from 'node:readline/promises';
 import {Writable} from 'node:stream';
 import qr from 'qrcode-terminal';
@@ -63,6 +65,7 @@ export function connect(options: Secrets,verbose: boolean) {
   const session = new StringSession(options.session ?? '');
   const client = new TelegramClient(session,apiId,apiHash,{
     connectionRetries:2,requestRetries:2,autoReconnect:false,floodSleepThreshold:0,
+    deviceModel:type()+' Desktop',systemVersion:release(),langCode:'en',systemLangCode:'en',
     baseLogger:new TelegramLogger(verbose ? LogLevel.INFO : LogLevel.NONE)
   });
   return {client,session};
@@ -90,6 +93,89 @@ function retain(saved: Secrets, from: {apiId?:number;apiHash?:string}, creds: {a
   return {...saved,apiId:from.apiId ?? (process.env.TG_API_ID === undefined ? creds.apiId : saved.apiId),
     apiHash:from.apiHash ?? (process.env.TG_API_HASH === undefined ? creds.apiHash : saved.apiHash)};
 }
+type ApiCredentials = ReturnType<typeof credentials>;
+type AskPassword = (hint?: string) => Promise<string>;
+const askPassword: AskPassword = hint=>prompt(hint ? '2FA password (hint: '+hint+')' : '2FA password',true);
+const notice = (message: string) => {process.stderr.write(message+'\n');};
+
+function isTelegramError(error: unknown, name: string) {
+  return (error as {errorMessage?: string} | null | undefined)?.errorMessage===name;
+}
+
+function passwordCallbacks(ask: AskPassword, report: typeof notice) {
+  let failures = 0;
+  return {
+    password:ask,
+    onError:async (error: Error) => {
+      if (!isTelegramError(error,'PASSWORD_HASH_INVALID') || ++failures>=3) throw error;
+      report('Incorrect 2FA password, please try again.');
+      return false;
+    },
+  };
+}
+
+function renderQr(token: Buffer) {
+  return new Promise<void>(resolve=>{
+    qr.generate('tg://login?token='+token.toString('base64url'),{small:true},code=>{
+      notice(code);
+      resolve();
+    });
+  });
+}
+
+interface QrLoginOptions {
+  ask?: AskPassword;
+  report?: typeof notice;
+  render?: (token: Buffer) => void | Promise<void>;
+  pollMs?: number;
+}
+
+type QrClient = Pick<TelegramClient,'invoke'|'addEventHandler'|'removeEventHandler'|'_switchDC'|'signInWithPassword'>;
+export async function signInWithQr(
+  client: QrClient,
+  creds: ApiCredentials,
+  {ask=askPassword,report=notice,render=renderQr,pollMs=2500}: QrLoginOptions = {},
+): Promise<Api.TypeUser> {
+  const updates = new Raw({types:[Api.UpdateLoginToken]});
+  let updated = false;
+  let wake: (()=>void) | undefined;
+  const onUpdate = () => {updated=true; wake?.();};
+  client.addEventHandler(onUpdate,updates);
+  let displayedToken: Buffer | undefined;
+  try {
+    for (;;) {
+      updated=false;
+      let result = await client.invoke(new Api.auth.ExportLoginToken({...creds,exceptIds:[]}));
+      for (let redirects=0; result instanceof Api.auth.LoginTokenMigrateTo; redirects++) {
+        if (redirects===3) throw Error('Too many Telegram QR login redirects');
+        await client._switchDC(result.dcId);
+        result=await client.invoke(new Api.auth.ImportLoginToken({token:result.token}));
+      }
+      if (result instanceof Api.auth.LoginTokenSuccess && result.authorization instanceof Api.auth.Authorization) {
+        return result.authorization.user;
+      }
+      if (!(result instanceof Api.auth.LoginToken)) throw Error('Unexpected Telegram QR login response');
+      if (!displayedToken?.equals(result.token)) {
+        await render(result.token);
+        displayedToken=Buffer.from(result.token);
+      }
+      if (!updated) await new Promise<void>(resolve=>{
+        const timer = setTimeout(finish,Math.min(pollMs,Math.max(50,result.expires*1000-Date.now())));
+        function finish() {
+          clearTimeout(timer);
+          wake=undefined;
+          resolve();
+        }
+        wake=finish;
+      });
+    }
+  } catch (error) {
+    if (!isTelegramError(error,'SESSION_PASSWORD_NEEDED')) throw error;
+  } finally {client.removeEventHandler(onUpdate,updates);}
+  report('QR code accepted. Account has 2FA enabled.');
+  return client.signInWithPassword(creds,passwordCallbacks(ask,report));
+}
+
 export type Connect = typeof connect;
 export async function runAuth(input: Invocation,store: Store,profile: string,summary: object,create: Connect = connect) {
   const {command,args,str,flag} = input;
@@ -119,6 +205,13 @@ export async function runAuth(input: Invocation,store: Store,profile: string,sum
   }
   const from = explicit(input);
   const pending = saved.pending;
+  if (command==='login' && args[0] && str('phone')) throw Error('Provide the phone number only once');
+  const phone = command === 'login' ? str('phone') ?? args[0] : args[0];
+  const phoneLogin = command==='login' && (phone!==undefined || flag('use-phone'));
+  const confirm = command === 'auth-confirm';
+  if (confirm && (!pending || pending.phone !== phone || pending.expiresAt <= Date.now())) throw Error('No matching unexpired login. Run tg auth-code again.');
+  if (str('password') !== undefined && flag('password-stdin')) throw Error('Choose a single password source');
+  if (flag('qr') && phoneLogin) throw Error('Choose QR or phone login');
   const interactive = ['login','auth setup'].includes(command);
   const apiId = from.apiId ?? active.apiId ?? (command === 'auth-confirm' ? pending?.apiId : undefined)
     ?? (interactive ? integer(await prompt('API ID'),'api id') : undefined);
@@ -130,11 +223,6 @@ export async function runAuth(input: Invocation,store: Store,profile: string,sum
     store.write(target);
     return {configured:true,profile,storage_backend:store.backend};
   }
-  const phone = command === 'login' ? str('phone') : args[0];
-  const confirm = command === 'auth-confirm';
-  if (confirm && (!pending || pending.phone !== phone || pending.expiresAt <= Date.now())) throw Error('No matching unexpired login. Run tg auth-code again.');
-  if (str('password') !== undefined && flag('password-stdin')) throw Error('Choose a single password source');
-  if (flag('qr') && phone) throw Error('Choose QR or phone login');
   const {client,session} = create({...creds,session:confirm ? pending?.session : undefined},verbose);
   try {
     await client.connect();
@@ -153,19 +241,17 @@ export async function runAuth(input: Invocation,store: Store,profile: string,sum
         if (!(result instanceof Api.auth.Authorization)) throw Error('An existing Telegram account is required');
         user = result.user;
       } catch (error) {
-        if ((error as {errorMessage?: string}).errorMessage !== 'SESSION_PASSWORD_NEEDED') throw error;
+        if (!isTelegramError(error,'SESSION_PASSWORD_NEEDED')) throw error;
         const password = str('password') ?? (flag('password-stdin') ? (await stdin()).replace(/\r?\n$/,'') : undefined);
         if (!password) throw Error('Telegram requires 2FA. Supply --password-stdin or --password.');
         user = await client.signInWithPassword(creds,{password:async()=>password,onError:async error=>{throw error;}});
       }
-    } else if (flag('qr')) {
-      user = await client.signInUserWithQrCode(creds,{
-        qrCode:async({token})=>{qr.generate('tg://login?token='+token.toString('base64url'),{small:true},code=>process.stderr.write(code+'\n'));},
-        password:async()=>prompt('2FA password',true),onError:async error=>{throw error;}
-      });
+    } else if (!phoneLogin) {
+      notice('Scan this QR code in Telegram (Settings -> Devices -> Link Desktop Device), or use "tg login --use-phone" for phone login:');
+      user = await signInWithQr(client,creds);
     } else {
-      user = await client.signInUser(creds,{phoneNumber:async()=>phone ?? prompt('Phone number'),
-        phoneCode:async()=>prompt('Login code',true),password:async()=>prompt('2FA password',true),onError:async error=>{throw error;}});
+      user = await client.signInUser(creds,{phoneNumber:async()=>phone ?? prompt('Phone number (+...)'),
+        phoneCode:async()=>prompt('Login code'),...passwordCallbacks(askPassword,notice)});
     }
     delete target.pending;
     store.write({...target,session:session.save()});

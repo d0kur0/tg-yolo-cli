@@ -11,7 +11,7 @@ import bigInt from 'big-integer';
 import {parse,format,json} from '../build/args.js';
 import {Guard,defaults} from '../build/policy.js';
 import {policyFor,secretStore} from '../build/storage.js';
-import {prompt,PromptCancelledError,runAuth} from '../build/auth.js';
+import {prompt,PromptCancelledError,runAuth,signInWithQr} from '../build/auth.js';
 import {execute,rawPlan} from '../build/telegram.js';
 import {main} from '../build/main.js';
 
@@ -323,6 +323,114 @@ test('access deny --resolve persists a canonical peer ID that survives a rename'
   assert.equal(policy.allowed_chats['1'],undefined);
   assert.equal(new Guard(policy,false,'').level(['1','@renamed']),'none');
 });
+const qrCredentials = {apiId:123,apiHash:'a'.repeat(32)};
+const loginToken = token=>new Api.auth.LoginToken({expires:Math.floor(Date.now()/1000)+30,token:Buffer.from(token)});
+const telegramError = errorMessage=>Object.assign(new Error(errorMessage),{errorMessage});
+
+function qrClient(responses,passwordFailures=0) {
+  const calls = [];
+  let handler;
+  const client = {
+    addEventHandler(callback,event) {handler={callback,event};},
+    removeEventHandler(callback,event) {
+      assert.deepEqual({callback,event},handler);
+      handler=undefined;
+    },
+    async invoke(request) {
+      calls.push(request);
+      assert.ok(responses.length,'Unexpected Telegram request');
+      const response=responses.shift();
+      if (response instanceof Error) throw response;
+      return response;
+    },
+    async _switchDC(dc) {calls.push(dc);},
+    async signInWithPassword(credentials,{password,onError}) {
+      assert.deepEqual(credentials,qrCredentials);
+      while (true) {
+        await password('test hint');
+        if (passwordFailures-- <= 0) return user;
+        assert.equal(await onError(telegramError('PASSWORD_HASH_INVALID')),false);
+      }
+    },
+  };
+  return {client,calls,scan:()=>handler.callback(new Api.UpdateLoginToken()),hasHandler:()=>!!handler};
+}
+
+test('default QR login uses stored credentials and persists the resulting session',async t=>{
+  const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
+  store.write(qrCredentials);
+  const {client,calls,hasHandler}=qrClient([new Api.auth.LoginTokenSuccess({authorization:new Api.auth.Authorization({user})})]);
+  client.connect=async()=>{};
+  client.disconnect=async()=>{};
+  const create=credentials=>{
+    assert.equal(credentials.apiId,qrCredentials.apiId);
+    assert.equal(credentials.apiHash,qrCredentials.apiHash);
+    return {client,session:{save:()=> 'authorized'}};
+  };
+  const result=await runAuth(parse(['login']),store,'test',{},create);
+  assert.equal(result.account_id,'1');
+  assert.equal(store.read().session,'authorized');
+  assert.ok(calls[0] instanceof Api.auth.ExportLoginToken);
+  assert.equal(hasHandler(),false);
+});
+
+test('phone login accepts a positional number, an option, and an interactive switch',async t=>{
+  const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
+  store.write(qrCredentials);
+  for (const argv of [['+15550100123'],['--phone','+15550100123'],['--use-phone']]) {
+    const client={
+      async connect() {},
+      async disconnect() {},
+      async signInUser(_creds,{phoneNumber}) {
+        if (argv[0]!=='--use-phone') assert.equal(await phoneNumber(),'+15550100123');
+        return user;
+      },
+    };
+    const result=await runAuth(parse(['login',...argv]),store,'test',{},()=>({client,session:{save:()=> 'authorized'}}));
+    assert.equal(result.connected,true);
+  }
+  await assert.rejects(runAuth(parse(['login','--qr','--use-phone']),store,'test',{},()=>assert.fail('Must reject before connecting')),/Choose QR or phone/);
+});
+
+test('QR scan wakes immediately, polling deduplicates a token, and 2FA retries a wrong password',{timeout:2000},async()=>{
+  const {client,calls,scan,hasHandler}=qrClient([loginToken('first'),loginToken('first'),telegramError('SESSION_PASSWORD_NEEDED')],1);
+  const shown=[],messages=[],hints=[];
+  const result=await signInWithQr(client,qrCredentials,{
+    pollMs:5,
+    render:token=>{shown.push(token.toString());scan();},
+    report:message=>messages.push(message),
+    ask:async hint=>{hints.push(hint);return 'test password';},
+  });
+  assert.equal(result,user);
+  assert.deepEqual(shown,['first']);
+  assert.deepEqual(hints,['test hint','test hint']);
+  assert.deepEqual(messages,['QR code accepted. Account has 2FA enabled.','Incorrect 2FA password, please try again.']);
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(request=>request instanceof Api.auth.ExportLoginToken));
+  assert.equal(hasHandler(),false);
+});
+
+test('QR migration handles 2FA after importing the redirected token',async()=>{
+  const token=Buffer.from('migration');
+  const {client,calls,hasHandler}=qrClient([new Api.auth.LoginTokenMigrateTo({dcId:4,token}),telegramError('SESSION_PASSWORD_NEEDED')]);
+  const result=await signInWithQr(client,qrCredentials,{ask:async()=> 'test password',report:()=>{},render:()=>assert.fail('Unexpected QR redraw')});
+  assert.equal(result,user);
+  assert.equal(calls[1],4);
+  assert.ok(calls[2] instanceof Api.auth.ImportLoginToken);
+  assert.deepEqual(calls[2].token,token);
+  assert.equal(hasHandler(),false);
+});
+
+test('QR password verification stops after three incorrect entries',async()=>{
+  const {client,hasHandler}=qrClient([telegramError('SESSION_PASSWORD_NEEDED')],3);
+  let attempts=0;
+  await assert.rejects(signInWithQr(client,qrCredentials,{
+    ask:async()=>{attempts++;return 'wrong';},report:()=>{},
+  }),/PASSWORD_HASH_INVALID/);
+  assert.equal(attempts,3);
+  assert.equal(hasHandler(),false);
+});
+
 function promptTerminal(t) {
   const input = new PassThrough();
   input.isTTY = true;
