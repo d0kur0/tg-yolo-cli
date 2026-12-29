@@ -1,7 +1,7 @@
 import {parseArgs} from 'node:util';
 
 export const commands: Record<string,string> = {
-  'auth setup':'[--api-id <id>] [--api-hash <hash>]',
+  'auth setup':'[--auto] [--api-id <id>] [--api-hash <hash>]',
   login:'[<phone>] [--qr] [--phone <phone>] [--use-phone] [--api-id <id>] [--api-hash <hash>]',
   'auth-code':'<phone> [--api-id <id>] [--api-hash <hash>]',
   'auth-confirm':'<phone> <code> [--password <2fa>] [--password-stdin]',

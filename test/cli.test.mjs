@@ -11,7 +11,7 @@ import bigInt from 'big-integer';
 import {parse,format,json} from '../build/args.js';
 import {Guard,defaults} from '../build/policy.js';
 import {policyFor,secretStore} from '../build/storage.js';
-import {prompt,PromptCancelledError,runAuth,signInWithQr} from '../build/auth.js';
+import {prompt,PromptCancelledError,provisionApiCredentials,runAuth,signInWithQr} from '../build/auth.js';
 import {execute,rawPlan} from '../build/telegram.js';
 import {main} from '../build/main.js';
 
@@ -324,6 +324,91 @@ test('access deny --resolve persists a canonical peer ID that survives a rename'
   assert.equal(new Guard(policy,false,'').level(['1','@renamed']),'none');
 });
 const qrCredentials = {apiId:123,apiHash:'a'.repeat(32)};
+const appPage = `
+  <div class="form-group">
+    <label class="control-label">App api_id:</label>
+    <div><span class="form-control"><strong>123</strong></span></div>
+  </div>
+  <div class="form-group">
+    <label class="control-label">App api_hash:</label>
+    <div><span class="form-control"><strong>${qrCredentials.apiHash}</strong></span></div>
+  </div>`;
+const appForm = '<form id="other"><input type="hidden" name="hash" value="wrong"></form>'
+  + '<form id="app_create_form"><input value="csrf" type="hidden" name="hash"></form>';
+const setupPhone = '+15550100123';
+
+function telegramPortal(responses) {
+  const calls = [];
+  const request = async (url,options)=>{
+    assert.ok(responses.length,'Unexpected portal request');
+    assert.equal(new URL(url).origin,'https://my.telegram.org');
+    assert.equal(options.redirect,'manual');
+    calls.push({path:new URL(url).pathname,...options});
+    return responses.shift();
+  };
+  return {request,calls};
+}
+
+for (const createApp of [false,true]) test('portal provisioning '+(createApp ? 'creates a personal application' : 'reuses the existing application'),async()=>{
+  const {request,calls}=telegramPortal([
+    Response.json({random_hash:'challenge'}),
+    new Response(null,{status:302,headers:[['Location','/apps'],['Set-Cookie','unrelated=example; Path=/'],['Set-Cookie','stel_token=session; HttpOnly']]}),
+    ...(createApp ? [new Response(appForm),new Response(''),new Response(appPage)] : [new Response(appPage)]),
+  ]);
+  assert.deepEqual(await provisionApiCredentials(setupPhone,async()=> 'confirmation',request),qrCredentials);
+  assert.deepEqual(calls.map(call=>call.path),createApp
+    ? ['/auth/send_password','/auth/login','/apps','/apps/create','/apps']
+    : ['/auth/send_password','/auth/login','/apps']);
+  assert.equal(calls[0].method,'POST');
+  assert.equal(calls[0].headers['X-Requested-With'],'fetch');
+  assert.equal(calls[0].headers['Content-Type'],'application/x-www-form-urlencoded');
+  assert.deepEqual(Object.fromEntries(calls[0].body),{phone:setupPhone});
+  assert.deepEqual(Object.fromEntries(calls[1].body),{phone:setupPhone,random_hash:'challenge',password:'confirmation'});
+  assert.ok(calls.slice(2).every(call=>call.headers.Cookie==='stel_token=session'));
+  if (createApp) {
+    const form=Object.fromEntries(calls[3].body);
+    assert.match(form.app_shortname,/^tgyolo\d{6}$/);
+    const {app_shortname,...fields}=form;
+    assert.deepEqual(fields,{hash:'csrf',app_title:'tg-yolo-cli',app_url:'',app_platform:'desktop',app_desc:''});
+  }
+});
+
+test('portal provisioning surfaces rate limits and invalid codes',async()=>{
+  const limited=telegramPortal([new Response('Sorry, too many tries. Please try again later.')]);
+  await assert.rejects(provisionApiCredentials(setupPhone,async()=>assert.fail('Must not prompt after rejection'),limited.request),/Sorry, too many tries/);
+  const badCode=telegramPortal([Response.json({random_hash:'challenge'}),new Response('Invalid confirmation code!')]);
+  await assert.rejects(provisionApiCredentials(setupPhone,async()=> 'wrong',badCode.request),/Invalid confirmation code from my.telegram.org/);
+});
+
+test('first phone login reuses the supplied phone and saves portal credentials before connecting',async t=>{
+  const store=secretStore('test',join(temp(t),'credentials.json'),'fallback');
+  const provision=async (number,askCode)=>{
+    assert.equal(number,setupPhone);
+    assert.equal(await askCode(),'confirmation');
+    return qrCredentials;
+  };
+  const ask=async (label,hidden)=>{
+    assert.equal(label,'Confirmation code from Telegram (my.telegram.org)');
+    assert.equal(hidden,false);
+    return 'confirmation';
+  };
+  const create=credentials=>{
+    assert.deepEqual(store.read(),qrCredentials);
+    assert.equal(credentials.apiHash,qrCredentials.apiHash);
+    return {client:{
+      async connect(){},
+      async disconnect(){},
+      async signInUser(_creds,{phoneNumber}) {
+        assert.equal(await phoneNumber(),setupPhone);
+        return user;
+      },
+    },session:{save:()=> 'authorized'}};
+  };
+  const result=await runAuth(parse(['login','--phone',setupPhone]),store,'test',{},create,provision,ask);
+  assert.equal(result.connected,true);
+  assert.deepEqual(store.read(),{...qrCredentials,session:'authorized'});
+});
+
 const loginToken = token=>new Api.auth.LoginToken({expires:Math.floor(Date.now()/1000)+30,token:Buffer.from(token)});
 const telegramError = errorMessage=>Object.assign(new Error(errorMessage),{errorMessage});
 

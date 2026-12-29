@@ -2,6 +2,8 @@ import {Api, TelegramClient} from 'telegram';
 import {StringSession} from 'telegram/sessions/index.js';
 import {Logger, LogLevel} from 'telegram/extensions/Logger.js';
 import {Raw} from 'telegram/events/Raw.js';
+import {DomUtils,parseDocument} from 'htmlparser2';
+import {randomInt} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {release,type} from 'node:os';
 import {createInterface} from 'node:readline/promises';
@@ -94,6 +96,86 @@ function retain(saved: Secrets, from: {apiId?:number;apiHash?:string}, creds: {a
     apiHash:from.apiHash ?? (process.env.TG_API_HASH === undefined ? creds.apiHash : saved.apiHash)};
 }
 type ApiCredentials = ReturnType<typeof credentials>;
+const portal = 'https://my.telegram.org';
+
+function readPortalApp(page: string) {
+  const document = parseDocument(page);
+  const byId = (id: string) => DomUtils.findOne(element=>element.attribs.id===id,document.children);
+  const field = (name: 'id' | 'hash') => {
+    const label = DomUtils.findOne(element=>element.name==='label'
+      && new RegExp('^App api_'+name+'\\s*:?$','i').test(DomUtils.textContent(element).trim()),document.children);
+    const element = byId('app_'+name) ?? byId('api_'+name)
+      ?? (label?.attribs.for ? byId(label.attribs.for) : undefined)
+      ?? (label ? DomUtils.nextElementSibling(label) : undefined);
+    if (!element) return undefined;
+    const input = element.name==='input' ? element
+      : DomUtils.findOne(node=>node.name==='input',element.children);
+    return (input?.attribs.value ?? DomUtils.textContent(element)).trim();
+  };
+  const rawId = field('id');
+  const apiHash = field('hash');
+  if (rawId && /^\d+$/.test(rawId) && /^[a-f0-9]{32}$/i.test(apiHash ?? '')) {
+    return {creds:credentials({apiId:integer(rawId,'API ID'),apiHash})};
+  }
+  const form = byId('app_create_form');
+  if (form?.name==='form') {
+    const hash = DomUtils.findOne(node=>node.name==='input' && node.attribs.name==='hash'
+      && node.attribs.type==='hidden',form.children)?.attribs.value;
+    if (hash) return {creationHash:hash};
+  }
+  throw Error('Could not read the app credentials or creation form from my.telegram.org. Use tg auth setup with your API ID and hash.');
+}
+
+export async function provisionApiCredentials(
+  phone: string,
+  askCode: () => Promise<string>,
+  request: typeof fetch = fetch,
+): Promise<ApiCredentials> {
+  const send = (path: string, fields?: Record<string,string>, cookie?: string) => {
+    const headers: Record<string,string> = {};
+    if (cookie) headers.Cookie=cookie;
+    if (fields) {
+      headers['Content-Type']='application/x-www-form-urlencoded';
+      headers['X-Requested-With']='fetch';
+      headers.Origin=portal;
+      headers.Referer=portal+(path.startsWith('/apps/') ? '/apps' : '/auth');
+    }
+    return request(portal+path,{method:fields ? 'POST' : 'GET',headers,redirect:'manual',
+      signal:AbortSignal.timeout(30000),body:fields ? new URLSearchParams(fields) : undefined});
+  };
+  const response = await send('/auth/send_password',{phone});
+  const body = await response.text();
+  let challenge: {random_hash?: unknown} | undefined;
+  try {challenge=JSON.parse(body) as typeof challenge;} catch { /* Telegram can respond with a plain-text error. */ }
+  if (!response.ok || typeof challenge?.random_hash!=='string' || !challenge.random_hash) {
+    const detail = /^(Sorry\b|Too many\b|Invalid phone\b|FLOOD_WAIT\b)[^<>\x00-\x1f]{0,200}$/i.test(body.trim()) ? ' '+body.trim() : '';
+    throw Error('my.telegram.org could not send a confirmation code.'+detail);
+  }
+  const password = (await askCode()).trim();
+  if (!password) throw Error('Telegram confirmation code is required');
+  const login = await send('/auth/login',{phone,random_hash:challenge.random_hash,password});
+  const loginBody = await login.text();
+  if (/invalid confirmation code/i.test(loginBody)) throw Error('Invalid confirmation code from my.telegram.org');
+  const cookies = login.headers.getSetCookie?.() ?? [login.headers.get('set-cookie') ?? ''];
+  const cookie = cookies.map(header=>header.match(/(?:^|,\s*)(stel_token=[^;,\s]+)/)?.[1]).find(Boolean);
+  if (login.status>=400 || !cookie) throw Error('my.telegram.org did not create an authenticated session. Check the confirmation code and try again.');
+  const getApp = async () => {
+    const apps = await send('/apps',undefined,cookie);
+    if (!apps.ok) throw Error('Could not open my.telegram.org/apps (HTTP '+apps.status+')');
+    return readPortalApp(await apps.text());
+  };
+  const existing = await getApp();
+  if (existing.creds) return existing.creds;
+  const shortName = 'tgyolo'+randomInt(1000000).toString().padStart(6,'0');
+  const creation = await send('/apps/create',{hash:existing.creationHash,app_title:'tg-yolo-cli',app_shortname:shortName,
+    app_url:'',app_platform:'desktop',app_desc:''},cookie);
+  await creation.text();
+  if (creation.status>=400) throw Error('my.telegram.org could not create the app (HTTP '+creation.status+')');
+  const created = await getApp();
+  if (!created.creds) throw Error('my.telegram.org did not create the app. Retry later or use tg auth setup with your API ID and hash.');
+  return created.creds;
+}
+
 type AskPassword = (hint?: string) => Promise<string>;
 const askPassword: AskPassword = hint=>prompt(hint ? '2FA password (hint: '+hint+')' : '2FA password',true);
 const notice = (message: string) => {process.stderr.write(message+'\n');};
@@ -177,7 +259,8 @@ export async function signInWithQr(
 }
 
 export type Connect = typeof connect;
-export async function runAuth(input: Invocation,store: Store,profile: string,summary: object,create: Connect = connect) {
+export async function runAuth(input: Invocation,store: Store,profile: string,summary: object,create: Connect = connect,
+  provision = provisionApiCredentials,ask = prompt) {
   const {command,args,str,flag} = input;
   const saved = store.read();
   const active = effective(saved);
@@ -206,21 +289,37 @@ export async function runAuth(input: Invocation,store: Store,profile: string,sum
   const from = explicit(input);
   const pending = saved.pending;
   if (command==='login' && args[0] && str('phone')) throw Error('Provide the phone number only once');
-  const phone = command === 'login' ? str('phone') ?? args[0] : args[0];
+  let phone = command === 'login' ? str('phone') ?? args[0] : args[0];
   const phoneLogin = command==='login' && (phone!==undefined || flag('use-phone'));
   const confirm = command === 'auth-confirm';
   if (confirm && (!pending || pending.phone !== phone || pending.expiresAt <= Date.now())) throw Error('No matching unexpired login. Run tg auth-code again.');
   if (str('password') !== undefined && flag('password-stdin')) throw Error('Choose a single password source');
   if (flag('qr') && phoneLogin) throw Error('Choose QR or phone login');
   const interactive = ['login','auth setup'].includes(command);
-  const apiId = from.apiId ?? active.apiId ?? (command === 'auth-confirm' ? pending?.apiId : undefined)
-    ?? (interactive ? integer(await prompt('API ID'),'api id') : undefined);
-  const apiHash = from.apiHash ?? active.apiHash ?? (command === 'auth-confirm' ? pending?.apiHash : undefined)
-    ?? (interactive ? await prompt('API hash',true) : undefined);
-  const creds = credentials({apiId,apiHash});
-  const target = retain(saved,from,creds);
-  if (command === 'auth setup') {
+  const apiId = from.apiId ?? active.apiId ?? (confirm ? pending?.apiId : undefined);
+  const apiHash = from.apiHash ?? active.apiHash ?? (confirm ? pending?.apiHash : undefined);
+  if (flag('auto') && (from.apiId!==undefined || from.apiHash!==undefined)) throw Error('Choose --auto or manual API credentials');
+  const provisionHere = flag('auto') || (interactive && apiId===undefined && apiHash===undefined);
+  let creds: ApiCredentials;
+  let target: Secrets;
+  if (provisionHere) {
+    if (ask===prompt && !process.stdin.isTTY) throw Error('API key setup requires an interactive terminal. Supply --api-id and --api-hash or set TG_API_ID and TG_API_HASH.');
+    const setupPhone = (phone ?? await ask('Phone number for one-time API key setup (+...)')).trim();
+    if (!/^\+[1-9]\d{3,14}$/.test(setupPhone)) throw Error('Enter the phone number in international format, starting with +');
+    if (phoneLogin) phone=setupPhone;
+    creds=await provision(setupPhone,()=>ask('Confirmation code from Telegram (my.telegram.org)',false));
+    target={...saved,...creds};
     store.write(target);
+    notice('Saved personal Telegram API credentials to '+store.backend+'.');
+  } else {
+    creds=credentials({
+      apiId:apiId ?? (interactive ? integer(await ask('API ID'),'api id') : undefined),
+      apiHash:apiHash ?? (interactive ? await ask('API hash',true) : undefined),
+    });
+    target=retain(saved,from,creds);
+  }
+  if (command === 'auth setup') {
+    if (!provisionHere) store.write(target);
     return {configured:true,profile,storage_backend:store.backend};
   }
   const {client,session} = create({...creds,session:confirm ? pending?.session : undefined},verbose);

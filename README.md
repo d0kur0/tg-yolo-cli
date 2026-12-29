@@ -17,17 +17,18 @@ npm install -g tg-yolo-cli
 tg --help
 ```
 
-Both `tg` and `tg-yolo` open the same CLI. Get an API ID and hash from [my.telegram.org](https://my.telegram.org) under **API development tools**. `tg auth setup` prompts for both and hides the hash. You can also pass `--api-id` and `--api-hash`.
+Both `tg` and `tg-yolo` open the same CLI. On first login, enter your international phone number and the one-time confirmation code sent by `my.telegram.org` in Telegram. The CLI retrieves your existing API credentials or creates an app in your account, saves the credentials to your OS credential store, and continues sign-in. Enter the code in the terminal running `tg`.
 
 ```sh
-tg auth setup
 tg login
 tg status --json
 ```
 
 `tg login` opens QR login by default. Scan from **Settings → Devices → Link Desktop Device** in Telegram. The CLI refreshes the QR as needed and prompts for your cloud password if 2FA is enabled. Password input is hidden, the hint is shown when Telegram supplies one, and you have up to three attempts.
 
-For phone login, run `tg login +79991234567`, `tg login --phone +79991234567`, or `tg login --use-phone` to enter the number interactively. The login code is visible while you type. Prompts and QR codes go to stderr. [Telegram requires an app-owned API ID](https://core.telegram.org/api/terms). Supply your own credentials once with `tg auth setup`, provide them via `TG_API_ID` and `TG_API_HASH`, or pass both flags to `tg login`.
+For phone login, run `tg login +79991234567`, `tg login --phone +79991234567`, or `tg login --use-phone` to enter the number interactively. The login code is visible while you type. Prompts and QR codes go to stderr.
+
+Run `tg auth setup --auto` to provision credentials without signing in to MTProto. If the [Telegram web form](https://my.telegram.org/apps) changes or declines automated setup, obtain your API ID and hash under **API development tools** and use `tg auth setup --api-id <id> --api-hash <hash>` or the `TG_API_ID` and `TG_API_HASH` environment variables.
 
 To sign in from a script, call both commands under the same profile.
 
@@ -81,7 +82,7 @@ Every command supports `--help`. Global options are `--json`, `--verbose`, `--pr
 
 | Command | Options and arguments |
 | --- | --- |
-| `auth setup` | `--api-id`, `--api-hash` |
+| `auth setup` | `--auto` or `--api-id` and `--api-hash` |
 | `login [phone]` | `--qr` (default), `--phone <phone>`, `--use-phone`, `--api-id`, `--api-hash` |
 | `auth-code <phone>` | `--api-id`, `--api-hash` |
 | `auth-confirm <phone> <code>` | `--password-stdin` or `--password` |
