@@ -1,3 +1,9 @@
+## [1.0.1](https://github.com/d0kur0/tg-yolo-cli/compare/v1.0.0...v1.0.1) (2026-12-29)
+
+### Bug Fixes
+
+* **auth:** preserve interactive prompt labels in terminal ([e19c6e7](https://github.com/d0kur0/tg-yolo-cli/commit/e19c6e7ee6db542e7616c03f6892f1402646cc4c))
+
 ## 1.0.0 (2026-12-29)
 
 ### Features
